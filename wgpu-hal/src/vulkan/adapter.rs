@@ -670,12 +670,12 @@ impl PhysicalDeviceFeatures {
             } else {
                 None
             },
-            nested_command_buffer: if enabled_extensions
-                .contains(&ext::nested_command_buffer::NAME)
+            nested_command_buffer: if private_caps.native_bundles
+                && enabled_extensions.contains(&ext::nested_command_buffer::NAME)
             {
                 Some(
                     vk::PhysicalDeviceNestedCommandBufferFeaturesEXT::default()
-                        .nested_command_buffer(private_caps.native_bundles),
+                        .nested_command_buffer(true),
                 )
             } else {
                 None
@@ -1364,11 +1364,6 @@ impl PhysicalDeviceProperties {
         // Optional `VK_KHR_swapchain_mutable_format`
         if self.supports_extension(khr::swapchain_mutable_format::NAME) {
             extensions.push(khr::swapchain_mutable_format::NAME);
-        }
-
-        // Optional `VK_EXT_nested_command_buffer`
-        if super::bundle::enabled() && self.supports_extension(ext::nested_command_buffer::NAME) {
-            extensions.push(ext::nested_command_buffer::NAME);
         }
 
         // Optional `VK_EXT_robustness2`
@@ -2591,9 +2586,13 @@ impl super::Adapter {
     }
 
     pub fn required_device_extensions(&self, features: wgt::Features) -> Vec<&'static CStr> {
-        let (supported_extensions, unsupported_extensions) = self
-            .phd_capabilities
-            .get_required_extensions(features)
+        let mut required_extensions = self.phd_capabilities.get_required_extensions(features);
+        // Optional `VK_EXT_nested_command_buffer`, only of use with its feature
+        if self.private_caps.native_bundles {
+            required_extensions.push(ext::nested_command_buffer::NAME);
+        }
+
+        let (supported_extensions, unsupported_extensions) = required_extensions
             .iter()
             .partition::<Vec<&CStr>, _>(|&&extension| {
                 self.phd_capabilities.supports_extension(extension)

@@ -146,6 +146,31 @@ impl Drop for NativeBundle {
     }
 }
 
+/// Points an encoder at a bundle's command buffer, and back at its own when dropped. That includes
+/// a panic while recording: the encoder must not keep a command buffer whose pool is destroyed.
+struct Redirect<'a> {
+    encoder: &'a mut CommandEncoder,
+    primary: vk::CommandBuffer,
+    dynamic_lost: bool,
+}
+
+impl<'a> Redirect<'a> {
+    fn new(encoder: &'a mut CommandEncoder, to: vk::CommandBuffer) -> Self {
+        Self {
+            primary: core::mem::replace(&mut encoder.active, to),
+            dynamic_lost: core::mem::take(&mut encoder.pass.dynamic_lost),
+            encoder,
+        }
+    }
+}
+
+impl Drop for Redirect<'_> {
+    fn drop(&mut self) {
+        self.encoder.active = self.primary;
+        self.encoder.pass.dynamic_lost = self.dynamic_lost;
+    }
+}
+
 impl Device {
     /// The number of native render bundles that currently exist on this device.
     pub fn native_bundles_alive(&self) -> usize {
@@ -192,12 +217,17 @@ impl CommandEncoder {
         }
         .ok()?;
 
-        let primary = core::mem::replace(&mut self.active, bundle.raw);
-        let dynamic_lost = core::mem::replace(&mut self.pass.dynamic_lost, false);
-        unsafe { self.pass.dynamic.emit(&self.device.raw, self.active) };
-        let recorded = f(self);
-        self.active = primary;
-        self.pass.dynamic_lost = dynamic_lost;
+        let recorded = {
+            let redirect = Redirect::new(self, bundle.raw);
+            let encoder = &mut *redirect.encoder;
+            unsafe {
+                encoder
+                    .pass
+                    .dynamic
+                    .emit(&encoder.device.raw, encoder.active)
+            };
+            f(encoder)
+        };
 
         unsafe { self.device.raw.end_command_buffer(bundle.raw) }.ok()?;
         recorded.ok()?;

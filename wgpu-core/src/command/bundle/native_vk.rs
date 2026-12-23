@@ -52,9 +52,8 @@ impl Default for NativeVk {
 
 impl core::fmt::Debug for NativeVk {
     fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
-        f.debug_tuple("NativeVk")
-            .field(&self.0.lock().variants.len())
-            .finish()
+        // Without locking: the state may be locked by this thread.
+        f.debug_struct("NativeVk").finish_non_exhaustive()
     }
 }
 
@@ -93,6 +92,14 @@ impl State {
         variant.uses = variant.uses.saturating_add(1);
         variant.last_used = now;
         Some(index)
+    }
+
+    /// Replay this bundle from now on. Encoders keep the recordings they executed alive.
+    fn give_up(&mut self) {
+        *self = Self {
+            recordable: Some(false),
+            ..Self::default()
+        };
     }
 
     fn collect_resources(&mut self, commands: &[Cmd]) {
@@ -201,7 +208,7 @@ impl RenderBundle {
                 })
             };
             let Some(native) = recorded else {
-                state.recordable = Some(false);
+                state.give_up();
                 return false;
             };
             if state.groups.is_empty() && state.buffers.is_empty() {
@@ -211,6 +218,7 @@ impl RenderBundle {
         }
 
         if !state.resources_alive(snatch_guard) {
+            state.give_up();
             return false;
         }
         if let Some(native) = &state.variants[index].native {

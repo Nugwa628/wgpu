@@ -141,6 +141,7 @@ impl crate::CommandEncoder for super::CommandEncoder {
         // Reset some state in case the last renderpass was never ended.
         self.rpass_debug_marker_active = false;
         self.end_of_pass_timer_query = None;
+        self.pass = Default::default();
 
         let vk_info = vk::CommandBufferBeginInfo::default()
             .flags(vk::CommandBufferUsageFlags::ONE_TIME_SUBMIT);
