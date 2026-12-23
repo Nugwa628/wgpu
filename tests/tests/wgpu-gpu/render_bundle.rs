@@ -19,7 +19,9 @@ pub fn all_tests(vec: &mut Vec<GpuTestInitializer>) {
 }
 
 const SIZE: u32 = 64;
-const CELLS: u32 = 16;
+const GRID: u32 = 8;
+/// Enough draws that the bundle is long enough to be recorded natively.
+const CELLS: u32 = GRID * GRID;
 /// More than any backend waits for before it records a bundle natively.
 const ROUNDS: usize = 6;
 const COLOR: wgpu::TextureFormat = wgpu::TextureFormat::Rgba8Unorm;
@@ -83,14 +85,22 @@ impl Scene {
         let device = &ctx.device;
         let mut vertices = Vec::<f32>::new();
         for cell in 0..CELLS {
-            let (x, y) = ((cell % 4) as f32 / 2.0 - 1.0, (cell / 4) as f32 / 2.0 - 1.0);
-            let (right, top) = (x + 0.45, y + 0.4);
+            let (x, y) = (
+                (cell % GRID) as f32 / 4.0 - 1.0,
+                (cell / GRID) as f32 / 4.0 - 1.0,
+            );
+            let (right, top) = (x + 0.22, y + 0.2);
             vertices.extend([x, y, right, y, right, top, x, top]);
         }
         let color_stride = device.limits().min_uniform_buffer_offset_alignment.max(16);
         let mut colors = vec![0u8; (color_stride * CELLS) as usize];
         for cell in 0..CELLS {
-            let color = [cell as f32 / 16.0, 1.0 - cell as f32 / 16.0, 0.5, 1.0];
+            let color = [
+                cell as f32 / CELLS as f32,
+                1.0 - cell as f32 / CELLS as f32,
+                0.5,
+                1.0,
+            ];
             let at = (cell * color_stride) as usize;
             colors[at..at + 16].copy_from_slice(bytemuck::cast_slice(&color));
         }

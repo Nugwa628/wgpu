@@ -11,8 +11,9 @@ use crate::{
     FastHashSet,
 };
 
-/// Bundles with fewer commands are replayed: executing a secondary command buffer costs as much.
-const MIN_COMMANDS: usize = 24;
+/// Bundles with fewer commands are replayed. Measured on RADV: recording shorter ones saves no frame
+/// time in scenes made of many short bundles.
+const MIN_COMMANDS: usize = 96;
 /// A bundle is recorded at this execution with the same dynamic state. Short-lived bundles, and
 /// states that change every frame, would never earn back the recording.
 const RECORD_AT_USE: u32 = 3;
