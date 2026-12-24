@@ -29,6 +29,7 @@ const DEPTH: wgpu::TextureFormat = wgpu::TextureFormat::Depth24PlusStencil8;
 
 const SHADER: &str = "
     @group(0) @binding(0) var<uniform> color: vec4f;
+    @group(0) @binding(1) var white: texture_2d<f32>;
 
     @vertex
     fn vs_main(@location(0) position: vec2f) -> @builtin(position) vec4f {
@@ -37,7 +38,7 @@ const SHADER: &str = "
 
     @fragment
     fn fs_main() -> @location(0) vec4f {
-        return color;
+        return color * textureLoad(white, vec2i(0), 0);
     }
 ";
 
@@ -64,6 +65,7 @@ struct Scene {
     vertices: wgpu::Buffer,
     indices: wgpu::Buffer,
     colors: wgpu::BindGroup,
+    white: wgpu::Texture,
     color_stride: u32,
     samples: u32,
 }
@@ -111,17 +113,44 @@ impl Scene {
         });
         let layout = device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
             label: None,
-            entries: &[wgpu::BindGroupLayoutEntry {
-                binding: 0,
-                visibility: wgpu::ShaderStages::FRAGMENT,
-                ty: wgpu::BindingType::Buffer {
-                    ty: wgpu::BufferBindingType::Uniform,
-                    has_dynamic_offset: true,
-                    min_binding_size: None,
+            entries: &[
+                wgpu::BindGroupLayoutEntry {
+                    binding: 0,
+                    visibility: wgpu::ShaderStages::FRAGMENT,
+                    ty: wgpu::BindingType::Buffer {
+                        ty: wgpu::BufferBindingType::Uniform,
+                        has_dynamic_offset: true,
+                        min_binding_size: None,
+                    },
+                    count: None,
                 },
-                count: None,
-            }],
+                wgpu::BindGroupLayoutEntry {
+                    binding: 1,
+                    visibility: wgpu::ShaderStages::FRAGMENT,
+                    ty: wgpu::BindingType::Texture {
+                        sample_type: wgpu::TextureSampleType::Float { filterable: false },
+                        view_dimension: wgpu::TextureViewDimension::D2,
+                        multisampled: false,
+                    },
+                    count: None,
+                },
+            ],
         });
+        let white = device.create_texture_with_data(
+            &ctx.queue,
+            &wgpu::TextureDescriptor {
+                label: Some("white"),
+                size: wgpu::Extent3d::default(),
+                mip_level_count: 1,
+                sample_count: 1,
+                dimension: wgpu::TextureDimension::D2,
+                format: COLOR,
+                usage: wgpu::TextureUsages::TEXTURE_BINDING,
+                view_formats: &[],
+            },
+            Default::default(),
+            &[255; 4],
+        );
         let shader = device.create_shader_module(wgpu::ShaderModuleDescriptor {
             label: None,
             source: wgpu::ShaderSource::Wgsl(SHADER.into()),
@@ -201,15 +230,24 @@ impl Scene {
             colors: device.create_bind_group(&wgpu::BindGroupDescriptor {
                 label: None,
                 layout: &layout,
-                entries: &[wgpu::BindGroupEntry {
-                    binding: 0,
-                    resource: wgpu::BindingResource::Buffer(wgpu::BufferBinding {
-                        buffer: &color_buffer,
-                        offset: 0,
-                        size: wgpu::BufferSize::new(16),
-                    }),
-                }],
+                entries: &[
+                    wgpu::BindGroupEntry {
+                        binding: 0,
+                        resource: wgpu::BindingResource::Buffer(wgpu::BufferBinding {
+                            buffer: &color_buffer,
+                            offset: 0,
+                            size: wgpu::BufferSize::new(16),
+                        }),
+                    },
+                    wgpu::BindGroupEntry {
+                        binding: 1,
+                        resource: wgpu::BindingResource::TextureView(
+                            &white.create_view(&Default::default()),
+                        ),
+                    },
+                ],
             }),
+            white,
             color_stride,
             samples,
         }
@@ -553,28 +591,47 @@ static RENDER_BUNDLE_DESTROYED_RESOURCE: GpuTestConfiguration = GpuTestConfigura
 
 /// Destroying a resource after the bundle was recorded gives the usual error.
 async fn destroyed_resource(ctx: TestingContext) {
-    let scene = Scene::new(&ctx, 1);
-    let bundle = scene.bundle(&ctx);
     let targets = Targets::new(&ctx, 1, false);
-    let render = || {
-        let mut encoder = encoder(&ctx);
-        targets.pass(&mut encoder, None, true, |pass| {
-            set_state(pass, &scene, &FULL);
-            pass.execute_bundles([&bundle]);
-        });
-        encoder.finish()
-    };
-    for _ in 0..ROUNDS {
+    let destroyed_in_use: [(fn(&Scene), &str); 2] = [
+        (
+            |scene| scene.vertices.destroy(),
+            "Buffer with 'vertices' label has been destroyed",
+        ),
+        (
+            |scene| scene.white.destroy(),
+            "Texture with 'white' label has been destroyed",
+        ),
+    ];
+    for (destroy, message) in destroyed_in_use {
+        let scene = Scene::new(&ctx, 1);
+        let unrelated = Scene::new(&ctx, 1);
+        let bundle = scene.bundle(&ctx);
+        let render = || {
+            let mut encoder = encoder(&ctx);
+            targets.pass(&mut encoder, None, true, |pass| {
+                set_state(pass, &scene, &FULL);
+                pass.execute_bundles([&bundle]);
+            });
+            encoder.finish()
+        };
+        for _ in 0..ROUNDS {
+            ctx.queue.submit([render()]);
+        }
+        assert_recorded(&ctx);
+        destroy(&unrelated);
         ctx.queue.submit([render()]);
-    }
-    assert_recorded(&ctx);
-    scene.vertices.destroy();
-    for _ in 0..2 {
-        fail(
-            &ctx.device,
-            || ctx.queue.submit([render()]),
-            Some("Buffer with 'vertices' label has been destroyed"),
-        );
+        destroy(&scene);
+        for _ in 0..2 {
+            fail(&ctx.device, || ctx.queue.submit([render()]), Some(message));
+        }
+        ctx.async_poll(wgpu::PollType::wait_indefinitely())
+            .await
+            .unwrap();
+        // Submitting checks for itself; only the check before a replay drops the recording.
+        #[cfg(any(target_os = "linux", target_os = "windows"))]
+        if let Some(device) = unsafe { ctx.device.as_hal::<wgpu::hal::api::Vulkan>() } {
+            assert_eq!(device.native_bundles_alive(), 0, "{message}");
+        }
     }
 }
 
