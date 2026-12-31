@@ -21,6 +21,25 @@ static_assertions::assert_impl_all!(Queue: Send, Sync);
 
 crate::cmp::impl_eq_ord_hash_proxy!(Queue => .inner);
 
+#[cfg(std)]
+static BEFORE_USE: std::sync::OnceLock<fn()> = std::sync::OnceLock::new();
+
+/// Sets a function that runs before every direct queue write, submit and work-done callback, on the calling thread.
+///
+/// A host that submits an earlier frame on another thread can wait there, so that nothing overtakes that frame.
+/// Only the first call has an effect.
+#[cfg(std)]
+pub fn set_before_queue_use(f: fn()) {
+    let _ = BEFORE_USE.set(f);
+}
+
+fn before_use() {
+    #[cfg(std)]
+    if let Some(f) = BEFORE_USE.get() {
+        f();
+    }
+}
+
 impl Queue {
     #[cfg(custom)]
     /// Returns custom implementation of Queue (if custom backend and is internally T)
@@ -178,6 +197,7 @@ impl Queue {
     ///   be able to use [`StagingBelt`](crate::util::StagingBelt),
     ///   or buffers you explicitly create, map, and unmap yourself.
     pub fn write_buffer(&self, buffer: &Buffer, offset: BufferAddress, data: &[u8]) {
+        before_use();
         self.inner.write_buffer(&buffer.inner, offset, data);
     }
 
@@ -221,6 +241,7 @@ impl Queue {
         offset: BufferAddress,
         size: BufferSize,
     ) -> Option<QueueWriteBufferView> {
+        before_use();
         profiling::scope!("Queue::write_buffer_with");
         self.inner
             .validate_write_buffer(&buffer.inner, offset, size)?;
@@ -261,6 +282,7 @@ impl Queue {
         data_layout: TexelCopyBufferLayout,
         size: Extent3d,
     ) {
+        before_use();
         self.inner.write_texture(texture, data, data_layout, size);
     }
 
@@ -283,6 +305,7 @@ impl Queue {
         &self,
         command_buffers: I,
     ) -> Option<SubmissionIndex> {
+        before_use();
         // As submit drains the iterator (even on error), collect deferred actions
         // from each CommandBuffer along the way.
         let mut actions = DeferredCommandBufferActions::default();
@@ -326,6 +349,7 @@ impl Queue {
     /// [i::p_a]: Instance::poll_all
     /// [d::p]: Device::poll
     pub fn on_submitted_work_done(&self, callback: impl FnOnce() + Send + 'static) {
+        before_use();
         self.inner.on_submitted_work_done(Box::new(callback));
     }
 
